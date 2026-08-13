@@ -24,7 +24,6 @@ export async function summarizeStory(story) {
 async function callHuggingFaceSummarizer(baseUrl, story) {
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), DEFAULT_TIMEOUT_MS);
-
   try {
     const response = await fetch(`${baseUrl}/summarize`, {
       method: 'POST',
