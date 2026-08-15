@@ -70,6 +70,24 @@ function isLlmFallbackError(err) {
   );
 }
 
+function mapProviderError(err, provider) {
+  const message = err instanceof Error ? err.message : 'AI generation failed';
+
+  if (message.includes('quota') || message.includes('RESOURCE_EXHAUSTED')) {
+    return new Error('AI quota exceeded');
+  }
+
+  if (message.includes('ECONNREFUSED') && provider === 'ollama') {
+    return new Error('Ollama is not running');
+  }
+
+  if (message.includes('403') || message.includes('No access to model')) {
+    return new Error('AI access denied for this provider');
+  }
+
+  return err;
+}
+
 async function generateWithOpenAICompatible({ baseURL, apiKey, model, summary, story, difficulty, label }) {
   const { default: OpenAI } = await import('openai');
 
@@ -191,15 +209,18 @@ async function generateWithGitHub(summary, story, difficulty) {
   });
 }
 
-function getActiveProvider() {
+function getConfiguredProviders() {
   const explicit = process.env.AI_PROVIDER?.toLowerCase();
-  if (explicit) return explicit;
+  if (explicit) return [explicit];
 
-  if (process.env.GROQ_API_KEY) return 'groq';
-  if (process.env.OLLAMA_ENABLED === 'true') return 'ollama';
-  if (process.env.GEMINI_API_KEY) return 'gemini';
-  if (process.env.GITHUB_TOKEN || process.env.OPENAI_API_KEY) return 'github';
-  return null;
+  const configured = [];
+
+  if (process.env.GROQ_API_KEY) configured.push('groq');
+  if (process.env.OLLAMA_ENABLED === 'true') configured.push('ollama');
+  if (process.env.GEMINI_API_KEY) configured.push('gemini');
+  if (process.env.GITHUB_TOKEN || process.env.OPENAI_API_KEY) configured.push('github');
+
+  return configured;
 }
 
 const providers = {
@@ -211,33 +232,43 @@ const providers = {
 };
 
 export async function generateMcqsFromSummary(summary, story, difficulty = 'medium') {
-  const provider = getActiveProvider();
+  const providersToTry = getConfiguredProviders();
+  const explicitProvider = process.env.AI_PROVIDER?.toLowerCase();
 
-  if (!provider || !providers[provider]) {
+  if (providersToTry.length === 0) {
     throw new Error(
       'No AI provider configured. Add GROQ_API_KEY (free at console.groq.com) to server/.env',
     );
   }
 
-  try {
-    return await providers[provider](summary, story, difficulty);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : 'AI generation failed';
+  let lastError = null;
 
-    if (message.includes('quota') || message.includes('RESOURCE_EXHAUSTED')) {
-      throw new Error('AI quota exceeded');
+  for (let i = 0; i < providersToTry.length; i += 1) {
+    const provider = providersToTry[i];
+
+    if (!providers[provider]) {
+      throw new Error(`Unsupported AI provider: ${provider}`);
     }
 
-    if (message.includes('ECONNREFUSED') && provider === 'ollama') {
-      throw new Error('Ollama is not running');
-    }
+    try {
+      return await providers[provider](summary, story, difficulty);
+    } catch (err) {
+      lastError = err;
+      const isRetryable = isLlmFallbackError(err);
+      const hasNextProvider = i < providersToTry.length - 1;
 
-    if (message.includes('403') || message.includes('No access to model')) {
-      throw new Error('AI access denied for this provider');
-    }
+      if (!explicitProvider && isRetryable && hasNextProvider) {
+        console.warn(
+          `AI provider ${provider} failed (${err instanceof Error ? err.message : err}), trying next configured provider...`,
+        );
+        continue;
+      }
 
-    throw err;
+      throw mapProviderError(err, provider);
+    }
   }
+
+  throw mapProviderError(lastError ?? new Error('AI generation failed'), providersToTry[providersToTry.length - 1]);
 }
 
 export async function generateQuizFromStory(story, difficulty = 'medium') {

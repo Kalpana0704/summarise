@@ -115,4 +115,45 @@ describe('generateQuizFromStory', () => {
     });
     expect(result.questions).toHaveLength(1);
   });
+
+  it('tries the next configured provider when Groq quota is exhausted', async () => {
+    vi.unstubAllEnvs();
+    vi.stubEnv('GROQ_API_KEY', 'test-key');
+    vi.stubEnv('GITHUB_TOKEN', 'gh-token');
+
+    createMock
+      .mockRejectedValueOnce(new Error('429 rate limit exceeded'))
+      .mockResolvedValueOnce({
+        choices: [
+          {
+            message: {
+              content: JSON.stringify({
+                questions: [
+                  {
+                    question: 'What is the key event?',
+                    options: [
+                      { letter: 'A', text: 'A key event' },
+                      { letter: 'B', text: 'Nothing happened' },
+                      { letter: 'C', text: 'A random detail' },
+                      { letter: 'D', text: 'Unrelated event' },
+                    ],
+                    correct: 'A',
+                  },
+                ],
+              }),
+            },
+          },
+        ],
+      });
+
+    const story = 'Ram helped his neighbors during the storm and rebuilt the bridge afterwards.';
+    const result = await generateQuizFromStory(story, 'medium');
+
+    expect(createMock).toHaveBeenCalledTimes(2);
+    expect(generateRuleBasedQuiz).not.toHaveBeenCalled();
+    expect(result.generation).toEqual({
+      summarySource: 'huggingface',
+      quizSource: 'llm',
+    });
+  });
 });
