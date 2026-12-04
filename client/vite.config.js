@@ -1,7 +1,7 @@
-import { defineConfig } from 'vite';
+import { defineConfig, loadEnv } from 'vite';
 import react from '@vitejs/plugin-react';
 
-export default defineConfig({
+export default defineConfig(({ mode }) => ({
   plugins: [react()],
   server: {
     host: true,
@@ -9,12 +9,12 @@ export default defineConfig({
     strictPort: false,
     proxy: {
       '/api': {
-        target: 'http://127.0.0.1:5000',
+        target: loadEnv(mode, process.cwd(), 'API_PROXY_TARGET').API_PROXY_TARGET || 'http://127.0.0.1:5000',
         changeOrigin: true,
-        // AI quiz generation can take 30–60s; default proxy timeout is too short
-        timeout: 120000,
-        proxyTimeout: 120000,
+        // Allow time for summarization and multiple provider attempts.
+        timeout: 260000,
+        proxyTimeout: 260000,
       },
     },
   },
-});
+}));

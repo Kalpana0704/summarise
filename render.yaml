@@ -1,13 +1,22 @@
 services:
   - type: web
     name: story-quiz-api
-    runtime: node
-    rootDir: server
-    buildCommand: npm install
-    startCommand: npm start
+    runtime: python
+    rootDir: django-backend
+    buildCommand: python -m pip install -r requirements.txt
+    startCommand: gunicorn config.wsgi:application --bind 0.0.0.0:$PORT --workers 2 --threads 4 --timeout 300
+    healthCheckPath: /health
     plan: free
     envVars:
-      - key: NODE_ENV
-        value: production
-      - key: PORT
-        value: 5000
+      - key: DJANGO_DEBUG
+        value: 'false'
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: CLIENT_URL
+        sync: false
+      - key: FIREBASE_PROJECT_ID
+        sync: false
+      - key: FIREBASE_CLIENT_EMAIL
+        sync: false
+      - key: FIREBASE_PRIVATE_KEY
+        sync: false
