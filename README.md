@@ -1,115 +1,456 @@
-# Story Quiz
+# Story Quiz – AI Summarizer & Quiz Generator
 
-Story Quiz turns pasted stories and text-based PDFs into a summary and a five-question quiz. Signed-in users can save scores, revisit past quizzes, and enable a public quiz link.
+Full-stack web app that turns any story into an AI-generated summary and a 5-question multiple-choice quiz. Paste text or upload a PDF, choose a difficulty, and take the quiz with instant feedback.
 
-## Stack and architecture
+**Architecture:** React SPA (Vite) → Express REST API → Firestore (Admin SDK only). Firebase Auth handles login; the browser never talks to Firestore directly.
 
-- React, Vite, React Router, Tailwind CSS, and PDF.js run in the browser. PDF.js extracts text from the first 25 pages of a PDF up to 10 MB and caps the text at 15,000 characters. The API receives JSON with the extracted text.
-- Firebase Authentication handles email/password and Google sign-in. The React API client attaches the Firebase ID token as a bearer token.
-- Django REST Framework validates requests, verifies tokens with Firebase Admin, authorizes quiz access, applies a shared Firestore-backed generation limit, and saves results. Existing `users` and `quizzes` collections are reused. Firestore rules deny direct browser access.
-- Django can call the optional FastAPI/Hugging Face summarizer and then ask Groq, Ollama, Gemini, or GitHub Models for questions. Extractive summaries and rule-based quizzes are available as fallbacks.
+---
 
-```text
-client/                         React app and Vite configuration
-django-backend/
-  config/                       Django settings, URLs, ASGI, WSGI
-  core/                         Firebase Admin, bearer auth, rate limit, API errors
-  apps/
-    users/                      Profile endpoint and stats
-    quizzes/                    Views, serializers, URLs, Firestore repository
-      services/                 LLMs, summarizer client, NLP fallback, PDF helper
-  tests/                        API and service tests
-summarizer/                     Optional FastAPI Hugging Face service
-server/                         Retained Express implementation and smoke client
-firestore.rules                 Admin-only persistence
-firestore.indexes.json          Quiz owner/date index
-render.yaml                     Django Gunicorn service
+## Table of Contents
+
+- [Tech Stack](#tech-stack)
+- [Features](#features)
+- [Project Structure](#project-structure)
+- [How It Works](#how-it-works)
+- [Prerequisites](#prerequisites)
+- [Setup](#setup)
+- [Environment Variables](#environment-variables)
+- [Pages & Routes](#pages--routes)
+- [API Endpoints](#api-endpoints)
+- [Firestore Data Model](#firestore-data-model)
+- [Scripts](#scripts)
+- [Deployment](#deployment)
+- [License](#license)
+
+---
+
+## Tech Stack
+
+| Layer | Technology |
+|-------|------------|
+| Frontend | React 18, Vite 5, Tailwind CSS 3, React Router 6 |
+| Backend | Node.js 18+, Express 4, Helmet, CORS, Zod |
+| Auth | Firebase Authentication (Email/Password + Google) |
+| Database | Cloud Firestore (server-side only via Firebase Admin SDK) |
+| AI | Groq · Google Gemini · Ollama · GitHub Models API |
+| Client libraries | `pdfjs-dist`, `canvas-confetti`, `motion`, `ogl` |
+
+---
+
+## Features
+
+### Story input & generation
+- Paste story text (min 50 characters) or **upload a PDF** (client-side extraction via PDF.js)
+- PDF limits: max 10 MB, first 25 pages, text capped at 15,000 characters
+- Difficulty: **easy**, **medium**, **hard** (affects AI prompt only)
+- AI returns a 2–4 paragraph summary + exactly **5 MCQs** with 4 options each
+- Rate-limited generation (default: 20 requests/hour per IP)
+
+### Quiz experience
+- All questions shown at once with instant answer feedback
+- Progress bar, score tracking, reset button
+- Confetti animation on a perfect score
+- Score saved to Firestore when quiz is completed (except on shared/public quizzes)
+
+### User account & profile
+- Sign up / sign in with email+password or Google
+- Profile page: quizzes taken, completed count, average score, quiz history
+- Header avatar dropdown (email shown on click, not always visible)
+
+### Quiz sharing
+- Enable/disable a public share link for any owned quiz
+- Shared URL: `/share/:shareId` — no login required, scores not saved
+- Copy link to clipboard from quiz page or home results
+
+### UI
+- **Home:** dark background, WebGL particle effect, variable-proximity hero text
+- **Profile:** grey-themed dashboard
+- **Header:** sticky grey nav bar across all pages
+- Collapsible summary section with copy-to-clipboard on home results
+
+> **Note:** Sign-in is required to generate quizzes or upload PDFs. Browsing shared quizzes works without an account.
+
+---
+
+## Project Structure
+
+```
+summarise1/
+├── client/                         # React frontend (Vite)
+│   ├── public/
+│   │   └── logo.jpg
+│   ├── src/
+│   │   ├── App.jsx                 # Router + page backgrounds
+│   │   ├── main.jsx                # Entry point + ErrorBoundary
+│   │   ├── index.css               # Tailwind directives
+│   │   ├── components/
+│   │   │   ├── Header.jsx          # Nav, avatar dropdown, logout
+│   │   │   ├── ProtectedRoute.jsx  # Auth guard for /profile, /quiz/:id
+│   │   │   ├── QuizPanel.jsx       # MCQ UI, scoring, confetti
+│   │   │   ├── QuizResultsSection.jsx  # Summary + quiz after generation
+│   │   │   ├── ShareQuizButton.jsx # Enable/copy/stop sharing
+│   │   │   ├── ErrorBoundary.jsx
+│   │   │   ├── Particles/          # WebGL particle background (OGL)
+│   │   │   └── VariableProximity/  # Mouse-proximity hero text (Motion)
+│   │   ├── contexts/
+│   │   │   └── AuthContext.jsx     # Firebase auth state + login/logout
+│   │   ├── lib/
+│   │   │   ├── api.js              # REST client (authFetch + public fetch)
+│   │   │   ├── firebase.js         # Firebase client SDK init
+│   │   │   ├── authErrors.js       # Firebase error code → user message
+│   │   │   └── pdf.js              # PDF text extraction (pdfjs-dist)
+│   │   └── pages/
+│   │       ├── HomePage.jsx        # Story input, generate, inline results
+│   │       ├── LoginPage.jsx
+│   │       ├── RegisterPage.jsx
+│   │       ├── ProfilePage.jsx     # Stats + quiz history
+│   │       ├── QuizPage.jsx        # Saved quiz view + retake
+│   │       └── SharedQuizPage.jsx  # Public shared quiz
+│   ├── vite.config.js              # Dev server + /api proxy (120s timeout)
+│   ├── tailwind.config.js          # Brand purple palette
+│   ├── vercel.json                 # SPA rewrites for Vercel
+│   └── .env.example
+│
+├── server/                         # Express REST API
+│   ├── src/
+│   │   ├── index.js                # App entry, CORS, route mounting
+│   │   ├── config/
+│   │   │   └── firebase.js         # Firebase Admin SDK init
+│   │   ├── middleware/
+│   │   │   ├── auth.js             # Bearer token verification
+│   │   │   └── errorHandler.js     # Global error handler
+│   │   ├── routes/
+│   │   │   ├── quizzes.js          # Generate, list, score, share
+│   │   │   └── users.js            # Profile + stats
+│   │   └── services/
+│   │       └── ai.js               # Multi-provider AI generation
+│   ├── scripts/
+│   │   └── smoke-api.mjs           # API smoke test
+│   └── .env.example
+│
+├── firestore.rules                 # Deny all client access
+├── firestore.indexes.json          # Composite index for quiz listing
+├── firebase.json                   # Firestore config (asia-south1)
+├── .firebaserc                     # Firebase project ID
+├── render.yaml                     # Render deployment for API
+├── package.json                    # Root scripts (run both apps)
+└── README.md
 ```
 
-## Run locally
+---
 
-Use Python 3.12 and Node.js 22. Run from the repository root in PowerShell.
+## How It Works
 
-```powershell
-python -m venv django-backend/venv
-& .\django-backend\venv\Scripts\Activate.ps1
-python -m pip install -r django-backend/requirements-dev.txt
-npm.cmd ci
-npm.cmd ci --prefix client
-if (!(Test-Path client/.env)) { Copy-Item client/.env.example client/.env }
-if (!(Test-Path django-backend/.env) -and !(Test-Path server/.env)) {
-    Copy-Item django-backend/.env.example django-backend/.env
+### Authentication
+1. User signs in via Firebase client SDK (email/password or Google popup).
+2. React stores auth state in `AuthContext` via `onAuthStateChanged`.
+3. Every API call sends `Authorization: Bearer <Firebase ID token>`.
+4. Express `requireAuth` middleware verifies the token with Firebase Admin SDK.
+5. First call to `GET /api/users/me` auto-creates a `users/{uid}` document.
+
+### Quiz generation flow
+1. User pastes story or uploads PDF on HomePage (must be signed in).
+2. Client calls `POST /api/quizzes/generate` with `{ text, difficulty }`.
+3. Server picks an AI provider, generates summary + 5 questions, validates with Zod.
+4. Quiz saved to Firestore with a UUID `shareId` (`isShared: false` initially).
+5. Results shown inline on home page via `QuizResultsSection`.
+
+### Taking a quiz
+1. User selects an answer → instant reveal (correct/incorrect).
+2. When all 5 are answered, score is computed locally.
+3. If `saveScore` is enabled, client calls `PATCH /api/quizzes/:id/score`.
+4. Confetti fires on a perfect score.
+
+### AI provider selection (`server/src/services/ai.js`)
+1. If `AI_PROVIDER` is set → use that provider (`groq`, `ollama`, `gemini`, `github`).
+2. Otherwise auto-detect in order: **Groq** → **Ollama** → **Gemini** → **GitHub Models**.
+3. Gemini tries multiple models if quota is exceeded.
+
+### Security model
+- Firestore rules **deny all client read/write** — all DB access goes through the API.
+- AI API keys and Firebase Admin credentials stay server-side only.
+- Quiz ownership enforced on every protected quiz route (`userId === req.user.uid`).
+
+---
+
+## Prerequisites
+
+- **Node.js 18+**
+- **Firebase project** — [console.firebase.google.com](https://console.firebase.google.com)
+- **At least one AI provider** — [Groq](https://console.groq.com) recommended (free tier)
+
+---
+
+## Setup
+
+### 1. Clone and install
+
+```bash
+git clone <repo-url>
+cd summarise1
+npm install
+npm run install:all
+```
+
+### 2. Firebase
+
+1. Create a Firebase project.
+2. Enable **Authentication** → Email/Password + Google sign-in.
+3. Create a **Cloud Firestore** database.
+4. Register a **Web app** → copy config to `client/.env`.
+5. **Project Settings → Service Accounts** → Generate new private key → copy to `server/.env`.
+6. Deploy Firestore rules and indexes:
+
+```bash
+firebase deploy --only firestore:rules,firestore:indexes
+```
+
+### 3. Configure environment
+
+Copy the example files and fill in values:
+
+```bash
+cp client/.env.example client/.env
+cp server/.env.example server/.env
+```
+
+See [Environment Variables](#environment-variables) below for the full list.
+
+**Minimum server config to get started:**
+
+```env
+PORT=5000
+CLIENT_URL=http://localhost:5173
+GROQ_API_KEY=your-groq-key
+FIREBASE_PROJECT_ID=your-project-id
+FIREBASE_CLIENT_EMAIL=firebase-adminsdk-xxxxx@your-project-id.iam.gserviceaccount.com
+FIREBASE_PRIVATE_KEY="-----BEGIN PRIVATE KEY-----\n...\n-----END PRIVATE KEY-----\n"
+```
+
+### 4. Run locally
+
+From the repo root (starts API + frontend together):
+
+```bash
+npm run dev
+```
+
+| Service | URL |
+|---------|-----|
+| Frontend | http://localhost:5173 |
+| API | http://localhost:5000 |
+| Health check | http://localhost:5000/health |
+
+In dev, `VITE_API_URL` should be **empty** — Vite proxies `/api` to port 5000 with a 120s timeout for slow AI responses.
+
+Or run separately:
+
+```bash
+npm run dev:server   # API only
+npm run dev:client   # Frontend only
+```
+
+### 5. Smoke test (optional)
+
+With both `.env` files configured and the server running:
+
+```bash
+npm run smoke --prefix server
+```
+
+---
+
+## Environment Variables
+
+### Client (`client/.env`)
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `VITE_FIREBASE_API_KEY` | Yes | Firebase web app config |
+| `VITE_FIREBASE_AUTH_DOMAIN` | Yes | |
+| `VITE_FIREBASE_PROJECT_ID` | Yes | |
+| `VITE_FIREBASE_STORAGE_BUCKET` | Yes | |
+| `VITE_FIREBASE_MESSAGING_SENDER_ID` | Yes | |
+| `VITE_FIREBASE_APP_ID` | Yes | |
+| `VITE_API_URL` | Prod only | Production API URL. Leave empty in dev. |
+
+### Server (`server/.env`)
+
+| Variable | Required | Description |
+|----------|----------|-------------|
+| `PORT` | No | Default `5000` |
+| `CLIENT_URL` | Prod | Frontend origin for CORS (e.g. `https://your-app.vercel.app`) |
+| `FIREBASE_PROJECT_ID` | Yes | Firebase Admin SDK |
+| `FIREBASE_CLIENT_EMAIL` | Yes | Service account email |
+| `FIREBASE_PRIVATE_KEY` | Yes | Service account private key |
+| `AI_PROVIDER` | No | Force provider: `groq` · `ollama` · `gemini` · `github` |
+| `GROQ_API_KEY` | One AI | Groq API key ([console.groq.com](https://console.groq.com)) |
+| `GROQ_MODEL` | No | Default `llama-3.3-70b-versatile` |
+| `OLLAMA_ENABLED` | One AI | Set `true` for local Ollama |
+| `OLLAMA_BASE_URL` | No | Default `http://localhost:11434/v1` |
+| `OLLAMA_MODEL` | No | Default `llama3.2` |
+| `GEMINI_API_KEY` | One AI | Google Gemini API key |
+| `GEMINI_MODEL` | No | Default tries `gemini-2.5-flash`, `gemini-2.0-flash`, … |
+| `GITHUB_TOKEN` | One AI | GitHub Models API token |
+| `AI_BASE_URL` | No | Default `https://models.github.ai/inference` |
+| `AI_MODEL` | No | Default `openai/gpt-4o-mini` |
+| `RATE_LIMIT_MAX` | No | Quiz generations per hour (default `20`) |
+
+---
+
+## Pages & Routes
+
+| Route | Auth | Page | Description |
+|-------|------|------|-------------|
+| `/` | Optional | HomePage | Story input, PDF upload, generate quiz, inline results |
+| `/login` | No | LoginPage | Email/password + Google sign-in |
+| `/register` | No | RegisterPage | Create account |
+| `/profile` | **Yes** | ProfilePage | Stats, quiz history |
+| `/quiz/:id` | **Yes** | QuizPage | Saved quiz — summary, share, retake |
+| `/share/:shareId` | No | SharedQuizPage | Public quiz (no score saving) |
+| `*` | — | — | Redirects to `/` |
+
+---
+
+## API Endpoints
+
+Base URL: `http://localhost:5000` (dev) or your Render URL (prod).
+
+| Method | Route | Auth | Description |
+|--------|-------|------|-------------|
+| `GET` | `/health` | No | Health check |
+| `GET` | `/` | No | Redirects to `CLIENT_URL` |
+| `GET` | `/api/users/me` | Yes | Profile + computed stats |
+| `POST` | `/api/quizzes/generate` | Yes | Generate summary + quiz (rate limited) |
+| `GET` | `/api/quizzes` | Yes | List user's quizzes (newest 50) |
+| `GET` | `/api/quizzes/:id` | Yes | Get owned quiz |
+| `PATCH` | `/api/quizzes/:id/score` | Yes | Save score + `completedAt` |
+| `POST` | `/api/quizzes/:id/share` | Yes | Enable public sharing |
+| `DELETE` | `/api/quizzes/:id/share` | Yes | Disable public sharing |
+| `GET` | `/api/quizzes/share/:shareId` | No | Fetch public shared quiz |
+
+**Auth header:** `Authorization: Bearer <Firebase ID token>`
+
+---
+
+## Firestore Data Model
+
+All access is via Express + Admin SDK. Client SDK cannot read or write Firestore.
+
+### `users/{uid}`
+
+```json
+{
+  "email": "user@example.com",
+  "displayName": null,
+  "createdAt": "Timestamp",
+  "quizzesTaken": 0
 }
 ```
 
-Fill the Firebase settings in the local env files before signing in. If you already have a working `server/.env`, Django uses it to fill variables absent from the shell and `django-backend/.env`. Keep existing env files and use the same Firebase project on both sides. Enable Firebase Email/Password and Google sign-in and authorize your frontend domain.
+Stats (`quizzesTaken`, `quizzesCompleted`, `averageScore`) are computed live from the `quizzes` collection on each profile request.
 
-```powershell
-npm.cmd run dev
+### `quizzes/{id}`
+
+```json
+{
+  "userId": "firebase-uid",
+  "title": "Quiz – 7/21/2026",
+  "storyPreview": "First 120 chars of story…",
+  "difficulty": "medium",
+  "summary": "AI-generated summary text",
+  "questions": [
+    {
+      "question": "Question text?",
+      "options": [
+        { "letter": "A", "text": "Option A" },
+        { "letter": "B", "text": "Option B" },
+        { "letter": "C", "text": "Option C" },
+        { "letter": "D", "text": "Option D" }
+      ],
+      "correct": "B"
+    }
+  ],
+  "score": null,
+  "totalQuestions": 5,
+  "shareId": "uuid-v4",
+  "isShared": false,
+  "createdAt": "Timestamp",
+  "completedAt": null
+}
 ```
 
-Open `http://localhost:5173`. Vite proxies `/api` to Django on port 5000. Leave `VITE_API_URL` empty in local development to use the proxy. To run them separately, use `npm.cmd run dev:server` and `npm.cmd run dev:client` in separate terminals. On macOS/Linux, use `source django-backend/venv/bin/activate` and replace `npm.cmd` with `npm`.
+### Required Firestore index
 
-For Hugging Face summarization, configure `SUMMARIZER_URL=http://127.0.0.1:8000`, then install the Python model dependencies and start the three services:
+Composite index on `quizzes`: `userId ASC`, `createdAt DESC` (defined in `firestore.indexes.json`).
 
-```powershell
-python -m pip install -r summarizer/requirements.txt
-npm.cmd run dev:all
+---
+
+## Scripts
+
+| Command | Location | Description |
+|---------|----------|-------------|
+| `npm run dev` | Root | Start API + client concurrently |
+| `npm run dev:server` | Root | API only |
+| `npm run dev:client` | Root | Frontend only |
+| `npm run install:all` | Root | Install deps in `server/` and `client/` |
+| `npm run build` | Root | Build client → `client/dist/` |
+| `npm run dev` | `server/` | Start API with `.env` |
+| `npm run dev:watch` | `server/` | API with file watch |
+| `npm run start` | `server/` | Production API start |
+| `npm run smoke` | `server/` | Smoke-test API endpoints |
+| `npm run dev` | `client/` | Vite dev server on :5173 |
+| `npm run build` | `client/` | Production build |
+| `npm run preview` | `client/` | Preview production build |
+
+---
+
+## Deployment
+
+Recommended stack: **Vercel** (frontend) + **Render** (API) + **Firebase** (auth + database).
+
+### Frontend — Vercel
+
+1. Connect repo, set root directory to `client/`.
+2. Build command: `npm run build` · Output: `dist/`.
+3. Set all `VITE_FIREBASE_*` env vars.
+4. Set `VITE_API_URL` to your Render API URL (e.g. `https://story-quiz-api.onrender.com`).
+5. `client/vercel.json` handles SPA routing.
+
+### Backend — Render
+
+Configured via `render.yaml`:
+- Service: `story-quiz-api`
+- Root: `server/`
+- Build: `npm install` · Start: `npm start`
+
+Set in Render dashboard:
+- All Firebase Admin env vars
+- At least one AI provider key
+- `CLIENT_URL` = your Vercel frontend URL
+
+CORS automatically allows all `*.vercel.app` origins plus `CLIENT_URL`.
+
+### Firebase
+
+```bash
+firebase deploy --only firestore:rules,firestore:indexes
 ```
 
-The summarizer loads the configured model at startup and may download model weights on the first run.
+Also add your production domain to **Firebase Auth → Authorized domains**.
 
-## Environment variables
+### Production checklist
 
-| Scope | Variables |
-|---|---|
-| React Firebase | `VITE_FIREBASE_API_KEY`, `VITE_FIREBASE_AUTH_DOMAIN`, `VITE_FIREBASE_PROJECT_ID`, `VITE_FIREBASE_STORAGE_BUCKET`, `VITE_FIREBASE_MESSAGING_SENDER_ID`, `VITE_FIREBASE_APP_ID` |
-| React API | `VITE_API_URL` is the production Django origin. Local Vite can override the proxy target with `API_PROXY_TARGET`. |
-| Firebase Admin | `FIREBASE_PROJECT_ID`, `FIREBASE_CLIENT_EMAIL`, `FIREBASE_PRIVATE_KEY`. Keep the private key server-side. Literal escaped newlines are supported. |
-| Django | `DJANGO_SECRET_KEY` is required with `DJANGO_DEBUG=false`. `ALLOWED_HOSTS` accepts comma-separated hosts. `CLIENT_URL` controls the root redirect and explicit CORS origin. Render's hostname is added automatically. |
-| Generation | `RATE_LIMIT_MAX` defaults to 20 per Firebase UID in a rolling hour. `AI_TIMEOUT_SECONDS` defaults to 20 per provider request. `AI_PROVIDER` can select `groq`, `ollama`, `gemini`, `github`, or the existing `openai` alias. |
-| Groq / Ollama | `GROQ_API_KEY`, `GROQ_MODEL`, `OLLAMA_ENABLED`, `OLLAMA_BASE_URL`, `OLLAMA_MODEL` |
-| Gemini | `GEMINI_API_KEY`, `GEMINI_MODEL` |
-| GitHub / compatible API | `GITHUB_TOKEN` or `OPENAI_API_KEY`, `AI_BASE_URL`, `AI_MODEL`. Set the base URL and model explicitly when targeting an alternative OpenAI-compatible service. |
-| Summarizer | `SUMMARIZER_URL`, `SUMMARIZER_TIMEOUT_MS` (default 120,000). The FastAPI service also reads `HF_SUMMARY_MODEL` and `SUMMARIZER_CHUNK_CHARS`. |
+- [ ] Firestore rules and indexes deployed
+- [ ] Firebase Auth: Email/Password + Google enabled
+- [ ] Firebase Auth authorized domains include production URL
+- [ ] `VITE_API_URL` set on Vercel
+- [ ] `CLIENT_URL` set on Render
+- [ ] AI provider key configured on Render
+- [ ] Firebase Admin credentials set on Render
 
-## API
+---
 
-Private endpoints accept `Authorization: Bearer <Firebase ID token>`. API errors return `{"error":"message"}`.
+## License
 
-| Method | Path | Access | Result |
-|---|---|---|---|
-| GET | `/` | Public | 302 redirect to frontend |
-| GET | `/health` | Public | 200 service status |
-| GET | `/api/users/me` | Signed in | 200 `{user}` with profile and stats |
-| POST | `/api/quizzes/generate` | Signed in | 201 `{quiz}`. JSON fields are `text` (50–15,000 characters), optional `difficulty` (easy, medium, hard), and optional `title` (up to 120 characters). |
-| GET | `/api/quizzes` | Signed in | 200 `{quizzes}`, up to 50 newest owned quizzes |
-| GET | `/api/quizzes/:id` | Owner | 200 `{quiz}` |
-| PATCH | `/api/quizzes/:id/score` | Owner | 200 `{success,score}`. Send `{score}` as an integer 0–5. |
-| POST | `/api/quizzes/:id/share` | Owner | 200 `{shareId,isShared}` |
-| DELETE | `/api/quizzes/:id/share` | Owner | 200 `{isShared:false}` |
-| GET | `/api/quizzes/share/:shareId` | Public | 200 `{quiz}` for enabled links, without owner or score fields |
-
-Common responses include 400 for validation, 401 for invalid or missing authentication, 403 for another user's quiz, 404 for missing quizzes or disabled links, and 429 for generation limits.
-
-## Test
-
-```powershell
-python django-backend/manage.py check
-npm.cmd run test:django
-npm.cmd run test:client
-npm.cmd run build
-npm.cmd ci --prefix server
-npm.cmd run test:server
-```
-
-Django tests use mocked external service boundaries. With Node and client dependencies installed, the suite also starts local Django and Vite servers and exercises the React API module over HTTP. This contract test covers generation, ownership, score persistence, profile stats, and share enable/disable. To run it alone, run python -m pytest tests/test_react_contract.py from django-backend/. For a live smoke test, start Django on port 5000, use a Firebase test project, and run `npm.cmd run smoke --prefix server` with matching test credentials in server/.env and client/.env. The profile endpoint can create a smoke-test user profile. In the browser, sign in, generate from both pasted text and a PDF, finish a quiz, confirm the saved score in Profile, and open and disable a share link.
-
-## Deploy
-
-- **Firebase:** Deploy `firestore.rules` and `firestore.indexes.json` to the intended project with `firebase deploy --only firestore:rules,firestore:indexes`. Django uses Admin SDK access for the new `quizGenerationLimits` collection. No Django SQL migrations are needed.
-- **Render:** `render.yaml` builds from `django-backend/` and serves Django through Gunicorn. Configure the Firebase Admin settings and frontend URL, and add optional AI provider credentials and summarizer URL in the service environment. Verify the Render service runtime and root directory before switching traffic from an existing Node service.
-- **Vercel:** Use `client/` as the root and `dist/` as the build output. Configure the Firebase web variables and set `VITE_API_URL` to the Django origin. The existing SPA rewrite handles React routes.
-- **Docker:** Run `docker build -t story-quiz-api django-backend`, then `docker run --rm -p 5000:5000 --mount "type=bind,source=$(Resolve-Path django-backend/.env),target=/app/.env,readonly" -e DJANGO_DEBUG=false story-quiz-api`. Supply a strong Django secret and production host settings through the environment file.
-
-See [MIGRATION.md](MIGRATION.md) for component mapping and rollback instructions.
+MIT

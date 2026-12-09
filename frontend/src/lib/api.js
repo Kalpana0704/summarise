@@ -34,7 +34,7 @@ async function authFetch(path, options = {}) {
     if (message === 'Failed to fetch' || err instanceof TypeError) {
       throw new Error(
         import.meta.env.DEV
-          ? 'Cannot reach the API server. Make sure the backend is running on port 5000 (npm run dev:server from the project root).'
+          ? 'Cannot reach the API server. Make sure the backend is running on port 5000 (npm run dev in server/).'
           : 'Cannot reach the API server. Check VITE_API_URL on Vercel, add your domain in Render CLIENT_URL, and wait ~30s for Render free tier to wake up.',
       );
     }
@@ -88,10 +88,9 @@ function publicApiUrl(path) {
 }
 
 export async function fetchSharedQuiz(shareId) {
-  const url = publicApiUrl(`/api/quizzes/share/${shareId}`);
   let response;
   try {
-    response = await fetch(url);
+    response = await fetch(publicApiUrl(`/api/quizzes/share/${shareId}`));
   } catch {
     throw new Error(
       import.meta.env.DEV
